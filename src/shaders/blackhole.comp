@@ -1,0 +1,421 @@
+#version 430
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,binding=0) buffer Output {vec4 outputPixels[];};
+uniform int width,height,sampleStart,sampleCount,rowOffset,seed,panorama,cinematic;
+uniform float inclination,roll,fov,stepScale,diskGain,starGain;
+const float PI=3.141592653589793;
+layout(std430,binding=6) readonly buffer Budgets {uint budgets[];};
+layout(std430,binding=7) buffer Moments {vec4 moments[];};
+uniform sampler2D orbitMap;uniform sampler1D endpointMap;uniform int useTransfer;
+uniform int animationEnabled;uniform float diskTime,animationSpeed,activity;
+uniform float diskShutter;
+float diskTimeOffset=0.;
+uniform int eruptionMode;
+uniform int useFlow;uniform sampler2D flowMap;uniform float flowExtent;
+uniform float generatedSurfaceBound;
+uniform float coronaStrength;
+uniform float referenceRadialExponent;
+uniform sampler3D volumeMap;uniform float volumeInner,volumeOuter,volumeBottom,volumeTop,volumeStretch;
+uniform int volumeHasDepth;
+uniform int samplerMode,adaptiveEnabled,pilotMode,sampleStream;
+uniform int validation,filterMode,useSkyMap,diskModel,diskTexture;
+uniform float diskTemperature,diskTau;
+uniform sampler1D blackbodyMap;
+uniform sampler2D skyMap;
+float pixelAngle(){return panorama==1?PI/float(height):2.*tan(fov*.5)/float(height);}
+vec2 skyUV(vec3 d){return vec2(abs(d.y)>.9999999?.5:atan(d.z,d.x)/(2.*PI)+.5,acos(clamp(d.y,-1.,1.))/PI);}
+vec2 uvDelta(vec3 a,vec3 b){vec2 q=skyUV(a)-skyUV(b);q.x-=round(q.x);return q;}
+
+// Optional interactive controls. Zero-valued unbound uniforms preserve offline defaults.
+uniform float observerDistance,azimuth,lookYaw,lookPitch,diskInner,diskOuter,diskThickness;
+float observerRadius(){return observerDistance>1.01?observerDistance:18.;}
+vec3 orbitRotation(vec3 p){return vec3(cos(azimuth)*p.x+sin(azimuth)*p.z,p.y,-sin(azimuth)*p.x+cos(azimuth)*p.z);}
+uint state;
+uint hashU(uint h){h^=h>>16;h*=0x7feb352du;h^=h>>15;h*=0x846ca68bu;h^=h>>16;return h;}
+float random(){state=hashU(state+0x9e3779b9u);return float(state>>8)*(1.0/16777216.0);}
+vec2 pixelSample(uint pixel,uint sampleIndex){uint gray=sampleIndex^(sampleIndex>>1),y=0u,direction=0x80000000u;
+ for(uint bits=gray;bits!=0u;bits>>=1u){if((bits&1u)!=0u)y^=direction;direction^=direction>>1u;}
+ uint scramble=hashU(pixel*104729u+uint(seed)+uint(sampleStream)*0x85ebca6bu);uint x=bitfieldReverse(gray)^scramble;y^=hashU(scramble+0x9e3779b9u);
+ return vec2(x>>8u,y>>8u)*(1./16777216.);}
+float hash3(ivec3 p){uint h=uint(p.x)*374761393u+uint(p.y)*668265263u+uint(p.z)*2246822519u;h=(h^(h>>13))*1274126177u;return float(h^(h>>16))*(1.0/4294967296.0);}
+float noise3(vec3 p){ivec3 i=ivec3(floor(p));vec3 f=fract(p);f=f*f*(3.-2.*f);float v=0.;
+ for(int x=0;x<2;x++)for(int y=0;y<2;y++)for(int z=0;z<2;z++)v+=hash3(i+ivec3(x,y,z))*(x==1?f.x:1.-f.x)*(y==1?f.y:1.-f.y)*(z==1?f.z:1.-f.z);return v;}
+vec3 acceleration(vec3 p,float h2){float r2=dot(p,p);return -1.5*h2*p/(r2*r2*sqrt(r2));}
+void rk4(inout vec3 p,inout vec3 v,float dt,float h2){vec3 a1=acceleration(p,h2),v2=v+a1*(dt*.5),p2=p+v*(dt*.5);
+ vec3 a2=acceleration(p2,h2),v3=v+a2*(dt*.5),p3=p+v2*(dt*.5);
+ vec3 a3=acceleration(p3,h2),v4=v+a3*dt,p4=p+v3*dt;
+ vec3 a4=acceleration(p4,h2);p+=(v+2.*v2+2.*v3+v4)*(dt/6.);v+=(a1+2.*a2+2.*a3+a4)*(dt/6.);}
+vec3 sphereDirection(vec2 uv){float t=PI*uv.y,p=2.*PI*(uv.x-.5);return vec3(sin(t)*cos(p),cos(t),sin(t)*sin(p));}
+vec3 sky(vec3 d,vec3 dx,vec3 dy){
+#ifdef REFERENCE_KERNEL
+ if(diskTexture==9){
+  vec2 uv=skyUV(d)+vec2(.21,0.);
+  vec3 stars=textureLod(skyMap,uv,max(0.,log2(pixelAngle()*float(textureSize(skyMap,0).x)/6.28))).rgb;
+  float l=dot(stars,vec3(.25,.65,.1));
+  return starGain*(l*vec3(.22,.59,1.)+6.*stars*l);
+ }
+#endif
+ if(useSkyMap==1){vec2 size=vec2(textureSize(skyMap,0));float footprint=filterMode==0?1.:max(length(uvDelta(dx,d)*size),length(uvDelta(dy,d)*size));
+  return textureLod(skyMap,skyUV(d),max(0.,log2(max(footprint,1.)))).rgb*starGain;}
+ float band=exp(-pow(dot(d,normalize(vec3(.15,.9,.4)))/.1,2.));
+ vec3 c=vec3(.0007,.0013,.0025)+vec3(.012,.018,.023)*band*(.3+noise3(d*25.));
+ // Angular star cells, not screen-space dots. They are sampled AFTER lensing.
+ vec2 uv=vec2(atan(d.z,d.x)/(2.*PI)+.5,acos(clamp(d.y,-1.,1.))/PI);
+ vec2 grid=uv*vec2(1800.,900.);ivec2 cell=ivec2(floor(grid));
+ for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+  ivec2 k=cell+ivec2(x,y);k.x=(k.x+1800)%1800;
+  float chance=hash3(ivec3(k,seed));if(chance<.997)continue;
+  vec2 offset=vec2(hash3(ivec3(k,17)),hash3(ivec3(k,29)));
+  vec2 delta=vec2(cell+ivec2(x,y))+offset-grid;
+  float radius=.10+.10*hash3(ivec3(k,83));float intensity=1.+12.*pow(hash3(ivec3(k,59)),8.);
+  vec3 tint=mix(vec3(.58,.73,1.),vec3(1.,.83,.62),hash3(ivec3(k,37)));
+  c+=tint*intensity*exp(-dot(delta,delta)/(2.*radius*radius));
+ }return c*starGain;
+}
+float thermalProfile(float r,float rin){float x=r/rin;return x>1.?pow(x,-3.)*(1.-inversesqrt(x)):0.;}
+float radialTemperature(float r,float rin){return diskTemperature*pow(thermalProfile(r,rin)/thermalProfile(rin*49./36.,rin),.25);}
+float densityColumn(float r,float rin,float rout,float filament){float edge=smoothstep(rin,rin+.12,r)*(1.-smoothstep(rout*.9,rout,r));return diskTau*edge*sqrt(rin/r)*clamp(filament/.35,.15,3.);}
+vec3 blackbody(float temperature){if(temperature<300.)return vec3(0);float t=clamp(log(temperature/300.)/log(100000./300.),0.,1.);return textureLod(blackbodyMap,(t*2047.+.5)/2048.,0.).rgb;}
+vec3 frequencyShift(vec3 p,vec3 tangent){float r=length(p),R=length(p.xz);vec3 er=p/r,k=normalize(tangent+er*((inversesqrt(1.-1./r)-1.)*dot(tangent,er)));
+ float beta=sqrt(.5/(R-1.)),gamma=inversesqrt(1.-beta*beta),mu=dot(vec3(-p.z,0.,p.x)/R,-k),D=1./(gamma*(1.-beta*mu));
+ return vec3(sqrt((1.-1./r)/(1.-1./observerRadius()))*D,D,abs(k.y)*D);}
+float diskFilament(vec3 p){float r=length(p.xz),flow=atan(p.z,p.x)+1.8*log(r),warp=noise3(vec3(r*3.,cos(flow)*7.,sin(flow)*7.));
+ float f1=.5+.5*sin(r*45.+2.*sin(flow*13.)+warp*12.),f2=.5+.5*sin(r*105.+flow*8.+warp*5.);
+ float f3=noise3(vec3(r*19.,cos(flow)*30.,sin(flow)*30.));vec3 q=vec3(r*3.5,cos(flow)*19.,sin(flow)*19.);
+ float cloud=.55*noise3(q)+.30*noise3(q*2.1)+.15*noise3(q*4.3);return (.10+1.2*pow(cloud,1.4))*(.45+.55*f1*f1)+.06*f2+.05*f3;}
+float shearedDensity(vec3 p){float r=length(p.xz),phase=atan(p.z,p.x)-80.*sqrt(.5/(r*r*r));
+ vec3 q=vec3(r*4.,cos(phase)*12.,sin(phase)*12.);float cloud=.5*noise3(q)+.25*noise3(q*2.03)+.15*noise3(q*4.11)+.1*noise3(q*8.17);
+ return .35*(.15+1.7*cloud);}
+float cinematicStreams(vec3 p){float r=length(p.xz),t=diskTime*animationSpeed,a=atan(p.z,p.x)-sqrt(.5/(r*r*r))*t+1.3*log(r);
+ vec3 coarse=vec3(r*.9,cos(a)*3.,sin(a)*3.);float warp=noise3(coarse);
+ float rr=r+.16*(2.*warp-1.)+.045*sin(.18*t+r-3.*a);
+ vec3 q=vec3(rr*7.,cos(a+.12*(warp-.5))*4.,sin(a+.12*(warp-.5))*4.);
+ float n=.55*noise3(q)+.3*noise3(q*2.03)+.15*noise3(q*4.11);
+ float fine=noise3(q*2.4),burst=pow(smoothstep(.5,.82,noise3(coarse+vec3(0,0,t*.055))),3.);
+ return (.16+1.15*n*n+.55*pow(fine,8.))*(.8+1.7*burst);}
+// Finite-age advected cellular filaments. Cartesian domain warping avoids
+// the old radius-dominated coordinates that produced long concentric bands.
+float referenceLayer(float r,float phi,float phase,float lane){
+ float age=fract(phase)*24.,epoch=floor(phase),a=phi-sqrt(.5/(r*r*r))*age;
+ vec3 q=vec3(r*cos(a),r*sin(a),epoch*13.71+lane*27.3);
+ q.xy*=6.;
+ vec2 warp=vec2(noise3(q*.37+vec3(11,0,0)),noise3(q*.37+vec3(0,17,0)))-.5;
+ q.xy+=warp*2.4;
+ vec2 smallWarp=vec2(noise3(q*.9+vec3(31,0,0)),noise3(q*.9+vec3(0,41,0)))-.5;
+ q.xy+=smallWarp*.65;
+ float cloud=.6*noise3(q*.55)+.4*noise3(q*1.17);
+ float detail=.55*noise3(q*2.1)+.30*noise3(q*4.3)+.15*noise3(q*8.7);
+ float vein=pow(max(0.,1.-abs(2.*noise3(q*2.7)-1.)),9.);
+ float crest=pow(smoothstep(.35,.76,detail),2.);
+ if(diskTexture==7)return .12+4.*pow(detail,3.)*(.5+cloud);
+ if(diskTexture==8)return .18+2.2*pow(smoothstep(.25,.82,cloud),3.)+.6*pow(detail,5.)+.18*vein;
+ return .16+.50*cloud+2.7*crest+.85*vein*(.2+crest);
+}
+float referenceFilaments(vec3 p){float r=length(p.xz),phi=atan(p.z,p.x),phase=animationEnabled==1&&activity>0.?(diskTime+diskTimeOffset)*animationSpeed/24.:0.;
+ float weight=.5-.5*cos(2.*PI*fract(phase));
+ return mix(referenceLayer(r,phi,phase+.5,1.),referenceLayer(r,phi,phase,0.),weight);
+}
+float materialDensity(vec3 p){return diskTexture==0?.35:(diskTexture==2?shearedDensity(p):diskFilament(p));}
+float motionRandom(uint key){return float(hashU(key)>>8u)*(1./16777216.);}
+float flowLayer(float r,float phi,float phase,int lane,float time){float age=fract(phase)*36.;uint epoch=uint(floor(phase));float s=motionRandom(epoch*92821u+uint(lane)*68917u+17u),angle=phi-sqrt(.5/(r*r*r))*age;
+ float curl=angle+.65*sin(r*1.1-time*.10)+.25*sin(3.*angle+time*.07);
+ vec3 q=vec3(r*1.7+s*37.,cos(curl)*5.,sin(curl)*5.);q.x+=(noise3(q*.35+vec3(0,0,time*.08))-.5)*1.4;q.z+=.6*sin(time*.12+q.x*.6);
+ float cloud=.5*noise3(q)+.3*noise3(q*2.1)+.2*noise3(q*5.3),ridge=.5+.5*sin(2.8*r+3.*angle+5.*noise3(q*.6)-time*.12);
+ return clamp(exp((cloud-.5)*4.)*(.45+1.3*ridge*ridge),.15,3.);}
+vec3 materialFields(vec3 p){if(useFlow==2){vec4 flow=textureLod(flowMap,p.xz/(2.*flowExtent)+.5,0.);return vec3(.35*clamp(flow.x,.3,3.),clamp(flow.y,.75,12.),0);}
+ if(useFlow==1){vec4 flow=textureLod(flowMap,p.xz/(2.*flowExtent)+.5,0.);return vec3(.35*(.85+.3*flow.x),clamp((.7+.3*flow.y)*(.65+.55*flow.x),.75,2.5),0);}
+ if(animationEnabled==0||activity<=0.)return vec3(materialDensity(p),1,0);
+ if(eruptionMode==1){float r=length(p.xz),phi=atan(p.z,p.x),t=diskTime*animationSpeed,a=phi-sqrt(.5/(r*r*r))*t;
+  vec3 q=vec3(r*3.5,cos(a)*14.,sin(a)*14.);float n=.6*noise3(q)+.3*noise3(q*2.13)+.1*noise3(q*5.1);
+  float streak=noise3(vec3(r*15.+noise3(q*.5)*2.,cos(a)*22.,sin(a)*22.));
+  float pulse=pow(smoothstep(.4,.8,noise3(q*.43+vec3(t*.04,0,0))),2.),roots=0.;
+  for(int i=0;i<3;i++){float age=fract(t/(66.+float(i)*9.)+.18+float(i)*.37),gate=pow(sin(PI*age),.8);
+   float rc=i==2?4.3:5.6+float(i)*1.8,angle=1.05+float(i)*2.7+sqrt(.5/(rc*rc*rc))*t;
+   float da=atan(sin(phi-angle),cos(phi-angle));roots+=gate*exp(-.5*(pow((r-rc)/.6,2.)+pow(da/.16,2.)));}
+  return vec3(.35*(.65+.9*n)*(.85+.15*streak),.8+.8*n+3.*pulse+1.8*roots,0);}
+ float r=length(p.xz),phi=atan(p.z,p.x),rin=diskInner>0.?diskInner:3.03,rout=diskOuter>rin?diskOuter:11.,time=diskTime*animationSpeed,phase=time/36.,weight=.5-.5*cos(2.*PI*fract(phase));
+ float mass=mix(flowLayer(r,phi,phase+.5,1,time),flowLayer(r,phi,phase,0,time),weight),flare=0.;
+ for(uint i=0u;i<10u;i++){float period=32.+24.*motionRandom(i*37u+1u),cycle=time/period+motionRandom(i*37u+2u),age=fract(cycle);uint key=uint(floor(cycle))*7919u+i*104729u;
+  float rc=rin+(rout-rin)*(.12+.72*motionRandom(key+3u)),dr=(r-rc)/(.25+.45*motionRandom(key+7u));
+  if(abs(dr)>8.)continue;
+  float angle=2.*PI*motionRandom(key+5u)+sqrt(.5/(r*r*r))*age*period;
+  float da=atan(sin(phi-angle),cos(phi-angle))/(.12+.22*motionRandom(key+9u));
+  flare+=pow(sin(PI*age),4.)*(.7+.8*motionRandom(key+11u))*exp(-.5*(dr*dr+da*da));}
+ float crest=pow(.5+.5*cos(2.*(phi-sqrt(.5/(r*r*r))*time)+1.2*log(r/rin)),8.);mass*=.65+crest;
+ return vec3(.35*clamp(1.+activity*(mass-1.)+.12*activity*flare,.15,3.),1.+min(24.,activity*(5.*flare+1.5*crest)),flare);}
+float photosphereHeight(vec3 p){float R=length(p.xz),rin=diskInner>0.?diskInner:3.03,rout=diskOuter>rin?diskOuter:11.;
+ if(R<=rin||R>=rout)return 0.;return textureLod(flowMap,p.xz/(2.*flowExtent)+.5,0.).z*smoothstep(rin,rin+.4,R)*(1.-smoothstep(rout-.8,rout,R));}
+float photosphereDistance(vec3 p){return abs(p.y)-photosphereHeight(p);}
+vec3 photosphereNormal(vec3 p){float e=2.*flowExtent/float(textureSize(flowMap,0).x);
+ float dx=(photosphereHeight(p+vec3(e,0,0))-photosphereHeight(p-vec3(e,0,0)))/(2.*e);
+ float dz=(photosphereHeight(p+vec3(0,0,e))-photosphereHeight(p-vec3(0,0,e)))/(2.*e);
+ return normalize(vec3(-dx,p.y>=0.?1.:-1.,-dz));}
+vec3 referenceSource(vec3 p,vec3 tangent,float r,float rin,float edge,out float opacity){
+ float textureWeight=smoothstep(2.8,9.,r);
+#ifdef REFERENCE_KERNEL
+ if(referenceRadialExponent>1.8)textureWeight=max(textureWeight,.5);
+#endif
+ float structure=mix(.8,referenceFilaments(p),textureWeight);
+ vec3 hot=mix(vec3(1.,.30,.055),vec3(1.,.91,.72),pow(rin/r,.75));
+ float exponent=1.8;
+#ifdef REFERENCE_KERNEL
+ if(referenceRadialExponent>0.)exponent=referenceRadialExponent;
+#endif
+ float inner=pow(rin/r,exponent)*(1.-exp(-(r-rin)*7.)),limb=1.;opacity=edge*.99;
+#ifdef REFERENCE_KERNEL
+ if(coronaStrength>0.)opacity=edge;
+#endif
+ if(useFlow==2&&generatedSurfaceBound>0.){vec3 ray=normalize(tangent);
+  vec2 gradient=textureLod(flowMap,p.xz/(2.*flowExtent)+.5,0.).xy;
+  vec3 normal=normalize(vec3(-gradient.x,p.y>=0.?1.:-1.,-gradient.y));
+  limb=(.5+.5*sqrt(abs(dot(normal,ray))))/(.5+.5*sqrt(abs(ray.y)));limb=clamp(limb,.7,1.4);}
+ return hot*(.4+40.*inner)*structure*diskGain*limb;
+}
+#ifdef REFERENCE_KERNEL
+// Crossfade independent, differentially rotating patches before shear
+// destroys their small-scale structure. A patch lives for six radians.
+float umbraPatch(float lr,float phi,float clock,float lane){
+ float age=fract(clock)*6.;
+ float angle=phi-age*exp(-1.5*lr)+lr*1.7;
+ vec3 q=vec3(lr*8.,cos(angle)*4.,sin(angle)*4.)+vec3(0,13.,17.)*(floor(clock)+lane);
+ float cloud=noise3(q*.55+12.3);
+ q.x+=.67*cloud+.22*noise3(q*2.)+.06*noise3(q*6.);
+ q.yz*=.6;
+ float fire=.4*noise3(q*2.1)+.29*noise3(q*5.4)+.19*noise3(q*14.)+.12*noise3(q*38.);
+ return 6.*(fire-.5)+2.6*(cloud-.5);
+}
+#endif
+vec3 thinDisk(vec3 p,vec3 tangent,out float opacity){
+ float rin=diskInner>0.?diskInner:3.03,rout=diskOuter>rin?diskOuter:11.;
+ float r=length(p.xz),phi=atan(p.z,p.x);opacity=0.;if(r<rin||r>rout)return vec3(0.);
+ float edge=smoothstep(rin,rin+.22,r)*(1.-smoothstep(rout*.77,rout,r));
+#ifdef REFERENCE_KERNEL
+ if(diskTexture==9){
+  float t=(diskTime+diskTimeOffset)*animationSpeed;
+  float lr=log(r/rin), clock=t/6.;
+  float blend=.5-.5*cos(2.*PI*fract(clock));
+  float field=exp(mix(umbraPatch(lr,phi,clock+.5,.37),umbraPatch(lr,phi,clock,0.),blend)
+      *inversesqrt(blend*blend+(1.-blend)*(1.-blend)));
+  float beam=dot(normalize(tangent),vec3(-p.z,0.,p.x)/r);
+  float power=exp(1.95*beam*sqrt(rin/r)-3.35*lr);
+  float energy=diskGain*power*(.14+field);
+  opacity=edge*(.48+.5*smoothstep(.0,1.5,field))*(1.-smoothstep(.5,2.3,lr));
+  float heat=smoothstep(-.25,1.,beam)*exp(-lr*.7);
+  vec3 tint=mix(vec3(1.,.105,.032),vec3(1.,.49,.15),smoothstep(-.75,.75,beam));
+  tint=mix(tint,vec3(.42,.76,1.29),smoothstep(.49,.94,heat));
+  return tint*(energy/(1.+.09*energy));
+ }
+ return referenceSource(p,tangent,r,rin,edge,opacity);
+#else
+ if(diskModel==1){vec3 fields=materialFields(p);float density=fields.x;vec3 shift=frequencyShift(p,tangent);
+  float normalCosine=shift.z,limb=1.,heating=clamp(density/.35,.15,3.)*fields.y;
+  if(useFlow==2){normalCosine=abs(dot(photosphereNormal(p),normalize(tangent)))*shift.y;limb=.65+.35*sqrt(clamp(normalCosine,0.,1.));heating=fields.y;}
+  float tau=densityColumn(r,rin,rout,density)/max(normalCosine,1.e-5);opacity=1.-exp(-tau);
+  return blackbody(radialTemperature(r,rin)*pow(heating,.25)*(eruptionMode==1||useFlow>=1?pow(shift.x,.3):shift.x))*(2.5*diskGain*limb);}
+ vec3 texturePoint=p;float light=1.;
+ if(animationEnabled==1&&diskTexture==3&&activity>0.&&diskTime>0.){float t=diskTime*animationSpeed,w=sqrt(.5/(r*r*r)),a=phi-w*t;
+  texturePoint=vec3(r*cos(a),p.y,r*sin(a));light+=.35*activity*pow(.5+.5*sin(3.*a+r),12.)*pow(sin(t*.03),2.);}
+ float filament=diskFilament(texturePoint)*light;
+ if(diskTexture==5&&animationEnabled==1&&activity>0.)filament=cinematicStreams(p);
+ float temp=clamp((rout-r)/(rout-rin),0.,1.);
+ vec3 color=mix(vec3(.62,.25,.09),vec3(1.,.86,.65),pow(temp,.7));
+ float inner=pow(rin/r,1.8)*(1.-exp(-(r-rin)*7.));
+ // Approximate local circular-orbit beaming. RGB g^3 is illustrative, not
+ // a wavelength-resolved invariant I_nu/nu^3 transport solution.
+ vec3 er=normalize(p),k=normalize(tangent+er*((inversesqrt(1.-1./r)-1.)*dot(tangent,er)));
+ float beta=sqrt(.5/(r-1.)),gamma=inversesqrt(1.-beta*beta),mu=dot(vec3(-p.z,0.,p.x)/r,-k);
+ float shift=sqrt((1.-1./r)/(1.-1./observerRadius()))/(gamma*(1.-beta*mu));
+ if(diskTexture>=6&&diskTexture<=8)return referenceSource(p,tangent,r,rin,edge,opacity);
+ float asymmetry=mix(1.,pow(shift,3.),.8);
+ opacity=edge*.99;
+ return color*(1.5+16.*inner)*filament*asymmetry*diskGain;
+#endif
+}
+bool orbitAt(int row,float phase,out vec2 result){vec4 end=texelFetch(endpointMap,row,0);if(phase>end.x)return false;
+ float position=phase*(1023./(12.*PI));int i=clamp(int(floor(position)),0,1022);float a=float(i)*(12.*PI/1023.),b=min(float(i+1)*(12.*PI/1023.),end.x),h=b-a;
+ if(h<=0.)return false;float t=clamp((phase-a)/h,0.,1.);vec2 x=texelFetch(orbitMap,ivec2(i,row),0).xy,y=texelFetch(orbitMap,ivec2(i+1,row),0).xy;
+ result.x=(2.*t*t*t-3.*t*t+1.)*x.x+(t*t*t-2.*t*t+t)*h*x.y+(-2.*t*t*t+3.*t*t)*y.x+(t*t*t-t*t)*h*y.y;
+ result.y=((6.*t*t-6.*t)*x.x+(-6.*t*t+6.*t)*y.x)/h+(3.*t*t-4.*t+1.)*x.y+(3.*t*t-2.*t)*y.y;return result.x>0.;}
+bool cachedTrace(vec3 d,out vec3 color){float radius=observerRadius(),A=1.-1./radius;vec3 er=orbitRotation(vec3(0.,sin(inclination),cos(inclination)));float cosine=clamp(dot(d,er),-1.,1.),alpha=acos(cosine),sine=sqrt(max(0.,1.-cosine*cosine));
+ float critical=PI-asin(1.5*sqrt(3.)*sqrt(A)/radius);if(sine<.005||abs(alpha-critical)<.0001||abs(er.y)<.0001)return false;
+ float t=alpha<critical?.5*(1.-log(1.+(critical-alpha)/.0001)/log(1.+critical/.0001)):.5+.5*log(1.+(alpha-critical)/.0001)/log(1.+(PI-critical)/.0001);
+ float coordinate=clamp(t,0.,1.)*1023.;int row=clamp(int(floor(coordinate)),0,1022);float fraction=coordinate-float(row);vec4 ea=texelFetch(endpointMap,row,0),eb=texelFetch(endpointMap,row+1,0);
+ if(ea.w==0.||ea.w!=eb.w)return false;float end=mix(ea.x,eb.x,fraction),h=radius*sine;vec3 et=normalize(d-er*cosine);float root=mod(atan(-er.y,et.y),PI);if(root<1.e-6)root+=PI;float trans=1.;color=vec3(0);
+ for(int j=0;j<12;j++){float phase=root+float(j)*PI;if(phase>end)break;vec2 a,b;if(!orbitAt(row,phase,a)||!orbitAt(row+1,phase,b))return false;vec2 q=mix(a,b,fraction);float r=1./q.x,vr=-h*q.y,vt=h*q.x;
+  if(abs(vr*vr+(1.-q.x)*vt*vt-A)>1.e-4*A)return false;vec3 radial=cos(phase)*er+sin(phase)*et,angular=-sin(phase)*er+cos(phase)*et;float opacity;vec3 emission=thinDisk(radial*r,normalize(radial*vr+angular*vt),opacity);
+  color+=trans*emission*opacity;trans*=1.-opacity;if(trans<1.e-7)return true;}
+ if(ea.w>0.){float w=mix(ea.z,eb.z,fraction),u=1./120.;if(abs(h*h*w*w+(1.-u)*h*h*u*u-A)>1.e-4*A)return false;vec3 radial=cos(end)*er+sin(end)*et,angular=-sin(end)*er+cos(end)*et;vec3 dir=normalize(-h*w*radial+h*u*angular);
+  vec3 axis=normalize(cross(dir,abs(dir.y)<.9?vec3(0,1,0):vec3(1,0,0)));color+=trans*sky(dir,normalize(dir+axis*pixelAngle()),normalize(dir+cross(dir,axis)*pixelAngle()));}return true;}
+vec2 verticalProfile(float r,float phi,float y,float base){
+ float t=diskTime*animationSpeed,w=sqrt(.5/(r*r*r)),a=phi-w*t,lift=min(1.5,activity);
+ float center=lift*(.32*sin(3.*a+r*.9)+.18*sin(5.*a-r*1.3+t*.13));
+ float H=base+lift*(.10+.12*pow(.5+.5*sin(2.*a+r),2.));
+ float body=exp(-.5*pow((y-center)/H,2.))/(2.50662827463*H),lobes=0.;
+ for(int i=0;i<4;i++){float age=fract(t/40.+float(i)*.25),gate=pow(sin(PI*age),2.);
+  float rc=4.2+float(i)*1.45+.5*sin(PI*age),angle=float(i)*2.399+w*t;
+  float da=atan(sin(phi-angle),cos(phi-angle)),z=(i%2==1?1.:-1.)*lift*(.35+1.9*sin(PI*age)),sigma=.16+.22*gate;
+  lobes+=lift*gate*exp(-.5*(pow((r-rc)/.55,2.)+pow(da/.24,2.)+pow((y-z)/sigma,2.)))/(2.50662827463*sigma);}
+ return vec2(body+.9*lobes,clamp((body+.38*lobes)/max(body+lobes,1.e-12),.38,1.));}
+// Attached narrow arch strands; empty space between them stays empty.
+vec2 eruptionProfile(vec3 p){float r=length(p.xz),phi=atan(p.z,p.x),t=diskTime*animationSpeed,total=0.,heat=0.;
+ for(int i=0;i<3;i++){float age=fract(t/(66.+float(i)*9.)+.18+float(i)*.37),gate=pow(sin(PI*age),1.5);
+  float rc=i==2?4.3:5.6+float(i)*1.8,height=.1+(i==2?1.5:3.2)*gate,z=p.y/height;
+  if(z<0.||z>1.)continue;
+  float angle=1.05+float(i)*2.7+sqrt(.5/(rc*rc*rc))*t+.75*z+.15*sin(z*7.-t*.2)*z;
+  float rr=rc+1.0*sin(PI*z)+.2*z,da=atan(sin(phi-angle),cos(phi-angle));
+  float taper=pow(1.-z,.65),wr=.55*taper+.035,wa=.085*taper+.018;
+  vec3 q=vec3((r-rr)*12.,da*55.,p.y*5.-t*.22);
+  float n=.55*noise3(q)+.3*noise3(q*2.1)+.15*noise3(q*4.3);
+  float d2=pow((r-rr+.11*(n-.5))/wr,2.)+pow(da/wa,2.);
+  if(d2>20.)continue;
+  float filament=pow(clamp((n-.36)*3.2,0.,1.),2.);
+  float den=gate*exp(-.5*d2)*filament*(1.-smoothstep(.85,1.,z));total+=den;heat+=den*(.65+.6*n);}
+ return vec2(total,heat/max(total,1.e-8));}
+#ifdef REFERENCE_KERNEL
+vec2 coronaField(vec3 p){float R=length(p.xz),phi=atan(p.z,p.x),phase=(diskTime+diskTimeOffset)*animationSpeed/48.;
+ float omega=sqrt(.5/(R*R*R)),weight=.5-.5*cos(2.*PI*fract(phase));
+ float a=phase+.5,thetaA=phi/(2.*PI)-omega*fract(a)*48./(2.*PI)+floor(a)*.381966+.25;
+ float thetaB=phi/(2.*PI)-omega*fract(phase)*48./(2.*PI)+floor(phase)*.381966;
+ vec2 rz=vec2((R-volumeInner)/(volumeOuter-volumeInner),(p.y-volumeBottom)/(volumeTop-volumeBottom));
+ return mix(textureLod(volumeMap,vec3(fract(thetaA),rz),0.).rg,textureLod(volumeMap,vec3(fract(thetaB),rz),0.).rg,weight);
+}
+void coronaSegment(vec3 a,vec3 b,inout vec3 color,inout float trans){
+ vec3 p=(a+b)*.5;float R=length(p.xz);if(R<=volumeInner||R>=volumeOuter||p.y<=volumeBottom||p.y>=volumeTop)return;
+ vec2 field=coronaField(p);float edge=smoothstep(2.8,3.6,R)*(1.-smoothstep(14.,18.,R));if(field.x*edge<1.e-7)return;
+ float radius=length(p),ds=length(b-a),dr=dot(b-a,p/radius),A=1.-1./radius;
+ float localLength=sqrt(ds*ds+(1./A-1.)*dr*dr),T=exp(-40.*coronaStrength*field.x*edge*localLength);
+ float rin=diskInner,inner=pow(rin/R,1.8)*(1.-exp(-(R-rin)*7.));
+ vec3 hot=mix(vec3(1.,.38,.10),vec3(1.,.96,.82),pow(rin/R,.6));
+ vec3 source=hot*(.4+40.*inner)*.8*field.y*diskGain;
+ color+=trans*source*(1.-T);trans*=T;
+}
+#endif
+vec3 traceIntegrated(vec3 d){
+ vec3 observer=orbitRotation(observerRadius()*vec3(0.,sin(inclination),cos(inclination))),er=normalize(observer);
+ vec3 p=observer,v=d+er*((sqrt(1.-1./observerRadius())-1.)*dot(d,er));float h2=dot(cross(p,v),cross(p,v));
+ vec3 color=vec3(0.);float trans=1.;
+ float vinner=diskInner>0.?diskInner:(diskModel==1?3.03:3.05),vouter=diskOuter>vinner?diskOuter:(diskModel==1?11.:9.5);
+ for(int i=0;i<12000;i++){
+  float r=length(p);if(r<=1.002)break;
+  if(r>120.&&dot(p,v)>0.){vec3 dir=normalize(v),sx,sy;
+   {vec3 axis=normalize(cross(dir,abs(dir.y)<.9?vec3(0,1,0):vec3(1,0,0)));sx=normalize(dir+axis*pixelAngle());sy=normalize(dir+cross(dir,axis)*pixelAngle());}
+   color+=trans*sky(dir,sx,sy);break;}
+  float dt=min(1.8,max(.008,.035*r))*stepScale;
+#ifdef REFERENCE_KERNEL
+  if(coronaStrength>0.&&r<volumeOuter+1.&&r>volumeInner-1.){
+   float distanceToSlab=max(0.,abs(p.y)-max(abs(volumeBottom),abs(volumeTop)));
+   dt=min(dt,max(.035,distanceToSlab/(abs(v.y)+.1)*.65)*stepScale);}
+#endif
+  if(useFlow==3&&p.y>volumeBottom-.1&&p.y<volumeTop+.1&&r<vouter+1.)dt=min(dt,.035*stepScale);
+  if(useFlow==2&&abs(p.y)<(generatedSurfaceBound>0.?generatedSurfaceBound+.1:3.5)&&r<vouter+1.)dt=min(dt,(generatedSurfaceBound>0.?.04:.08)*stepScale);
+  if(cinematic==0&&abs(p.y)<max(animationEnabled==1?4.5:.6,diskThickness*5.)&&r<vouter+1.)dt=min(dt,(diskModel==1?min(.035,max(.002,diskThickness*.5)):.035)*stepScale);
+  vec3 old=p,oldv=v;rk4(p,v,dt,h2);
+#ifdef REFERENCE_KERNEL
+  float planeT=old.y*p.y<=0.&&abs(old.y-p.y)>1.e-9?clamp(old.y/(old.y-p.y),0.,1.):1.;
+  if(coronaStrength>0.)coronaSegment(old,mix(old,p,planeT),color,trans);
+#endif
+  if(useFlow==2){
+   // Enter a reconstructed upper/lower photosphere, with actual geometric
+   // occultation along the geodesic. It is a height field, not overturning gas.
+   float side=old.y>=0.?1.:-1.;
+   if(photosphereDistance(old)>0.&&side*p.y-photosphereHeight(p)<=0.){float lo=0.,hi=1.;
+    for(int k=0;k<7;k++){float m=.5*(lo+hi);vec3 q=mix(old,p,m);if(side*q.y-photosphereHeight(q)>0.)lo=m;else hi=m;}
+    float t=.5*(lo+hi),opacity;vec3 q=mix(old,p,t),e=thinDisk(q,normalize(mix(oldv,v,t)),opacity);
+    color+=trans*e*opacity;trans*=1.-opacity;
+   }
+  }
+  else if(useFlow!=3&&(cinematic==1||eruptionMode==1)){
+   // Resolve a thin, optically emitting disk at the plane crossing. This keeps
+   // fine disk structure sharp instead of averaging it through a thick fog.
+   if(old.y*p.y<=0.&&abs(old.y-p.y)>1.e-9){float t=old.y/(old.y-p.y);vec3 q=mix(old,p,t);float opacity;
+    vec3 e=thinDisk(q,normalize(mix(oldv,v,t)),opacity);color+=trans*e*opacity;trans*=1.-opacity;}
+  }
+#ifdef REFERENCE_KERNEL
+  if(coronaStrength>0.&&planeT<1.&&trans>1.e-7)coronaSegment(mix(old,p,planeT),p,color,trans);
+#else
+  if(useFlow==3){vec3 mid=(old+p)*.5;float R=length(mid.xz);
+   if(R>max(vinner,volumeInner)&&R<min(vouter,volumeOuter)&&mid.y>volumeBottom&&mid.y<volumeTop){
+    float yy=(2.*mid.y-volumeTop-volumeBottom)/(volumeTop-volumeBottom);
+    if(volumeStretch>0.)yy=asinh(yy*sinh(volumeStretch))/volumeStretch;
+    vec3 uv=vec3(fract(atan(mid.z,mid.x)/(2.*PI)+1.),(R-volumeInner)/(volumeOuter-volumeInner),.5+.5*yy);
+    vec3 field=textureLod(volumeMap,uv,0.).rgb;vec3 shift=frequencyShift(mid,normalize(oldv+v));
+    float edge=smoothstep(vinner,vinner+.12,R)*(1.-smoothstep(vouter*.9,vouter,R));
+    float ds=length(p-old),rad=dot(p-old,normalize(mid)),A=1.-1./length(mid);
+    float localLength=sqrt(ds*ds+(1./A-1.)*rad*rad)/shift.y;
+    float alpha=diskTau*edge*sqrt(vinner/R)*field.x,T=exp(-alpha*localLength);
+    float flux=clamp(field.y,.75,12.);
+    if(volumeHasDepth==1){float verticalTau=diskTau*edge*sqrt(vinner/R)*field.z;flux*=.75*(verticalTau+2./3.);}
+    vec3 source=blackbody(radialTemperature(R,vinner)*pow(flux,.25)*pow(shift.x,.3))*(2.5*diskGain);
+    color+=trans*source*(1.-T);trans*=T;
+   }
+  }
+  else if(eruptionMode==1){vec3 mid=(old+p)*.5;float R=length(mid.xz);if(R>3.5&&R<9.5&&mid.y>-.05&&mid.y<3.5){vec2 cloud=eruptionProfile(mid);
+   if(cloud.x>1.e-6){vec3 shift=frequencyShift(mid,normalize(oldv+v));float tau=cloud.x*6.*length(p-old);float T=exp(-tau);
+    vec3 source=blackbody(diskTemperature*(.80+.35*cloud.y)*pow(shift.x,.3))*(3.*diskGain);
+    color+=trans*source*(1.-T);trans*=T;}}}
+  else if(cinematic==0&&useFlow!=2&&useFlow!=3){
+   vec3 mid=(old+p)*.5;float R=length(mid.xz),ds=length(p-old);
+   if(R>vinner&&R<vouter&&abs(mid.y)<max(animationEnabled==1?4.5:.8,diskThickness*(animationEnabled==1?12.:6.))){float phi=atan(mid.z,mid.x),edge=clamp((R-vinner)/.5,0.,1.)*clamp((vouter-R)/1.5,0.,1.);
+    float T;vec3 source;
+    if(diskModel==1){float H=diskThickness>0.?diskThickness:.085;
+     vec3 fields=materialFields(vec3(mid.x,0,mid.z));float density=fields.x;H*=1.+min(1.,fields.z*.5*activity);
+     vec3 shift=frequencyShift(mid,normalize(oldv+v));float r=length(mid),A=1.-1./r,dr=dot(p-old,mid/r);
+     float localLength=sqrt(ds*ds+(1./A-1.)*dr*dr)/shift.y;
+     vec2 profile=animationEnabled==1&&activity>0.?verticalProfile(R,phi,mid.y,diskThickness):vec2(exp(-mid.y*mid.y/(2.*H*H))/(2.50662827463*H),1.);
+     float alpha=densityColumn(R,vinner,vouter,density)*profile.x;
+     T=exp(-alpha*localLength);source=blackbody(radialTemperature(R,vinner)*pow(clamp(density/.35,.15,3.)*fields.y,.25)*shift.x*profile.y)*(2.5*diskGain);
+    }else{
+    float filament=.25+.75*noise3(vec3(R*5.,sin(phi)*9.,cos(phi)*9.));
+    filament*=.3+.7*pow(.5+.5*sin(R*24.+phi*3.+noise3(mid*3.)*5.),2.);
+    float thick=diskThickness>0.?diskThickness:.085;
+    float density=edge*exp(-mid.y*mid.y/(2.*thick*thick))*filament,temp=clamp((vouter-R)/(vouter-vinner),0.,1.);
+    T=exp(-2.8*density*ds);source=mix(vec3(1.,.24,.035),vec3(1.,.86,.58),temp)*(4.+18.*temp)*(.4+filament)*diskGain;
+    }
+    color+=source*trans*(1.-T);trans*=T;
+   }
+  }
+#endif
+  if(trans<1.e-7)break;
+ }return color;
+}
+vec3 traceBH(vec3 d){
+#ifndef REFERENCE_KERNEL
+ if(useTransfer==1&&cinematic==1&&eruptionMode==0&&useFlow<2){vec3 cached;if(cachedTrace(d,cached))return cached;}
+#endif
+ return traceIntegrated(d);}
+vec3 cameraDirection(vec2 position){
+ if(panorama==1)return sphereDirection(position/vec2(width,height));
+ vec2 ndc=position/vec2(width,height)*2.-1.;ndc.y=-ndc.y;ndc*=tan(fov*.5);ndc.x*=float(width)/float(height);
+ vec2 q=mat2(cos(roll),sin(roll),-sin(roll),cos(roll))*ndc;
+ vec3 local=normalize(vec3(q,-1.));
+ local=vec3(local.x,cos(lookPitch)*local.y-sin(lookPitch)*local.z,sin(lookPitch)*local.y+cos(lookPitch)*local.z);
+ local=vec3(cos(lookYaw)*local.x+sin(lookYaw)*local.z,local.y,-sin(lookYaw)*local.x+cos(lookYaw)*local.z);
+ return orbitRotation(vec3(local.x,local.y*cos(inclination)+local.z*sin(inclination),-local.y*sin(inclination)+local.z*cos(inclination)));
+}
+void main(){ivec2 pixel=ivec2(gl_GlobalInvocationID.xy)+ivec2(0,rowOffset);if(pixel.x>=width||pixel.y>=height)return;
+ if(validation==9){float opacity,r=1.621+.25*float(pixel.x);vec3 c=thinDisk(vec3(r,0,0),normalize(vec3(.15,.45,1)),opacity);outputPixels[pixel.x]=vec4(c,opacity);return;}
+#ifndef REFERENCE_KERNEL
+ if(validation==7){float r=4.2+float(pixel.x)*.6;vec2 q=verticalProfile(r,.4,-1.5+float(pixel.x)*.5,.085);outputPixels[pixel.x]=vec4(q,0,1);return;}
+ if(validation==6){float r=3.031+float(pixel.x)*1.05;outputPixels[pixel.x]=vec4(materialFields(vec3(r*cos(.4),0,r*sin(.4))),1);return;}
+ if(validation==5){int i=pixel.x;float critical=1.5*sqrt(3.),b=critical*(i==0?.98:(i==1?1.02:1.));vec3 er=orbitRotation(vec3(0.,sin(inclination),cos(inclination))),et=normalize(cross(vec3(1,0,0),er));float st=b*sqrt(1.-1./observerRadius())/observerRadius();vec3 d=-sqrt(1.-st*st)*er+st*et,cached;bool used=cachedTrace(d,cached);vec3 reference=traceIntegrated(d);outputPixels[i]=vec4(length(reference),length(used?cached:reference),used?1.:0.,1);return;}
+ if(validation==4){outputPixels[pixel.x]=vec4(pixelSample(uint(pixel.x),uint(pixel.x+37)),0,1);return;}
+ if(validation==3){float opacity;float r=3.031+float(pixel.x)*1.05;vec3 c=thinDisk(vec3(r,0,0),normalize(vec3(.15,.45,1)),opacity);outputPixels[pixel.x]=vec4(c,opacity);return;}
+ if(validation==2){int i=pixel.x;vec3 d=sphereDirection(vec2(float(i%8)/7.,float(i/8)/3.));outputPixels[i]=vec4(textureLod(skyMap,skyUV(d),float(i%4)*1.5).rgb,1);return;}
+ if(validation==1){
+  int i=pixel.x;float critical=1.5*sqrt(3.),b=(i==0?critical*.98:(i==1?critical*1.02:3.1));
+  vec3 p=vec3(0,0,18);float s=b*sqrt(1.-1./18.)/18.;vec3 d=vec3(s,0,-sqrt(1.-s*s));
+  vec3 v=vec3(d.x,d.y,d.z*sqrt(1.-1./18.));float h2=dot(cross(p,v),cross(p,v)),error=0.;int event=0;
+  for(int k=0;k<12000;k++){float r=length(p);if(r<=1.002){event=-1;break;}if(r>120.&&dot(p,v)>0.){event=1;break;}
+   rk4(p,v,min(1.8,max(.008,.035*r))*stepScale,h2);float nr=length(p),rad=dot(p,v)/nr;
+   error=max(error,abs(rad*rad+(1.-1./nr)*h2/(nr*nr)-(1.-1./18.))/(1.-1./18.));}
+  outputPixels[i]=vec4(normalize(v),float(event));if(i==3)outputPixels[i]=vec4(error,0,0,1);return;
+ }
+#endif
+ int index=pixel.y*width+pixel.x;int limit=adaptiveEnabled==1?int(budgets[index]):sampleStart+sampleCount;if(sampleStart>=limit)return;vec3 moment=vec3(0);if(pilotMode==1&&sampleStart>0)moment=moments[index].rgb;vec3 sum=sampleStart==0?vec3(0.):outputPixels[index].rgb;
+ for(int s=sampleStart;s<min(sampleStart+sampleCount,limit);s++){
+  state=hashU(uint(index)*104729u+uint(seed)+uint(s)*7919u+uint(sampleStream)*0x85ebca6bu);vec2 jitter=samplerMode==1?pixelSample(uint(index),uint(s)):vec2(random(),random());vec2 position=vec2(pixel)+jitter;vec3 d=cameraDirection(position);
+  if(diskShutter>0.)diskTimeOffset=(random()-.5)*diskShutter;
+  vec3 value=traceBH(d);sum+=value;if(pilotMode==1)moment+=value*value;
+ }outputPixels[index]=vec4(sum,float(min(sampleStart+sampleCount,limit)));if(pilotMode==1)moments[index]=vec4(moment,0);
+}
+

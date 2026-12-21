@@ -1,0 +1,44 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=22mm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,xcolor,hyperref}
+\definecolor{ink}{HTML}{183B59}
+\definecolor{accent}{HTML}{A54415}
+\setlength{\parindent}{0pt}
+\newcommand{\titleline}[2]{{\color{accent}\small\bfseries ADVANCED COMPUTER GRAPHICS \quad / \quad TOPIC 1}\par\medskip{\color{ink}\LARGE\bfseries #1}\par\smallskip #2\par\medskip\hrule}
+\newcommand{\itemref}[4]{\par\vspace{9pt}{\color{ink}\bfseries #1}\hfill{\color{accent}\small\texttt{#2}}\par{\small\ttfamily #3}\par{\small #4}\par}
+\begin{document}
+\titleline{Core requirements}{All paths on this page are relative to \texttt{still\_life/}. Line numbers are one-based and inclusive. The PNG files in this directory show OFF on the left and ON on the right.}
+\itemref{Diffuse and specular path tracing}{Base}{pathtracer.h 370--469, materials.h 31--54 and 133--167}{Follow the radiance and throughput updates. The integrator samples diffuse and specular lobes along paths of up to twelve interactions.}
+\itemref{Custom geometry and composition}{Scene}{main.cpp 46--222}{Revolved double walls, rims, a bowl, a lamp and a tea caddy. See \texttt{results/StillLife.png} at the repository root for the finished composition.}
+\itemref{Bounding volume hierarchy}{SAH.png}{pathtracer.h 25--60, 117--200, 237--270}{AABB tests prune triangle ranges. The comparison disables SAH while keeping the hierarchy.}
+\itemref{Transmissive material}{Transmission.png}{main.cpp 56--57, 106--126, 160--163, pathtracer.h 406--420}{Glass uses index 1.5, Schlick reflection probability, refraction and total internal reflection.}
+\itemref{Procedural color texture}{Color.png}{main.cpp 93--100, pathtracer.h 318--339}{Wood grain and angular ceramic patterns use surface position. The glaze pattern also varies coating thickness.}
+\itemref{Importance sampling and Russian roulette}{Importance.png, Roulette.png}{materials.h 152--167, pathtracer.h 442--466}{The first pair compares uniform hemisphere and BSDF continuation with explicit area and environment sampling disabled on both sides. The second toggles compensated termination from depth three.}
+\itemref{Point and area lights}{Point.png, Area.png}{main.cpp 196--222, pathtracer.h 351--369, 427--441}{The lamp contains a point source. A separate rectangle is sampled by area with a solid-angle PDF and bounded visibility rays.}
+\itemref{Alpha shadows}{Alpha.png}{pathtracer.h 201--236, 264--270, main.cpp 196--202}{The shade mask rejects the same hits on camera and shadow paths.}
+\itemref{Motion blur and depth of field}{Motion.png, Focus.png}{main.cpp 59--61, 178--195, 345--354, pathtracer.h 201--210, 370--376}{The shutter test moves a small metal piece. Disk aperture samples share a focal target. The final tea still uses a zero shutter interval.}
+\itemref{Anti-aliasing}{AA.png}{main.cpp 341--355}{One jittered sample versus 32 subpixel samples. This test also changes Monte Carlo noise.}
+\newpage
+\titleline{Optional techniques}{Candidate weights follow the course announcement. The first six entries use paths relative to \texttt{still\_life/}. The last two use repository-relative paths.}
+\itemref{Binned surface area heuristic \quad 2 pts}{SAH.png}{pathtracer.h 117--194, validate.cpp 60--87}{Twelve bins per axis. Compare against a median split. Both images should agree. The timing test checks nearest hits for 100,000 queries, including repeats.}
+\itemref{Normal mapping \quad 1 pt}{Normal.png}{main.cpp 54--55, pathtracer.h 395--405}{Procedural tangent-space perturbations affect the shading normal on brushed metal.}
+\itemref{Roughness mapping \quad 1 pt}{Roughness.png}{pathtracer.h 340--341, materials.h 66--110}{A position-dependent attribute changes the microfacet distribution and sampling on metal.}
+\itemref{Multiple importance sampling \quad 2 pts}{MIS.png}{pathtracer.h 317, 376--390, 421--455, validate.cpp 89--115}{Power weights combine BSDF and explicit lighting. Both modes evaluate the point light. One fixed direction is tested with 300,000 paths per strategy.}
+\itemref{HDR environment lighting \quad 2 pts}{HDR.png}{main.cpp 223--243 and 282--288, pathtracer.h 272--316, 378--382, 422--426}{Directional radiance, solid-angle sampling and escape lookup use a procedural floating-point studio panorama.}
+\itemref{Principled BSDF reflection model \quad 2 pts}{Principled.png}{main.cpp 62--78, materials.h 55--119 and 152--167}{Compare legacy GGX against the implemented opaque Principled lobes. Glass uses a separate branch. No spatial subsurface scattering is claimed.}
+\itemref{Multi-layer material \quad 2 pts}{Layers.png}{main.cpp 79--104, materials.h 120--162}{A separate dielectric layer adds interface reflection and two-way absorption to the fixed Principled base. Internal round trips are omitted.}
+\itemref{Adaptive mipmapping \quad 2 pts}{Mipmap.png}{src/studio/trace.glsl 137--163 and 199--206}{Level zero versus footprint-selected mip levels. Both use twelve samples. EWA.png separately compares isotropic and elliptical filtering.}
+\itemref{Inhomogeneous volume \quad 1 pt}{Volume.png}{src/studio/material.glsl 70--81, src/studio/trace.glsl 103--116}{The optional disk atmosphere varies density in space. The source approximates single scattering. No separate emission or volume-shadow credit is requested.}
+\newpage
+\titleline{How to audit the comparisons}{The images show isolated renderer settings. Some controls deliberately change sampling effort. Use the numerical checks for speed, variance and convergence.}
+\itemref{CPU test matrix}{scripts/verify\_project.py}{still\_life/render.py 45--62, still\_life/main.cpp 246--288}{The validation scene uses a metal spindle. Material tests use 800 by 450 pixels, other CPU pairs use 640 by 360. Both use 32 samples per pixel except the one-sample AA control. The 4K hero uses a tea caddy, a different lighting rig and a guided filter.}
+\itemref{Acceleration and sampling}{results/validation.txt}{still\_life/validate.cpp 7--115}{Inspect equal query checksums, timings, variance, standard errors and numerical material probes. SAH changes traversal work. A pair of indistinguishable images is the expected outcome.}
+\itemref{Curved rays and multiple disk crossings}{results/BlackHole.png}{src/shaders/blackhole.comp 43--47, src/studio/trace.glsl 67--120}{The GPU advances position and tangent together and composites successive disk encounters using residual transmittance. Escape directions address the panorama.}
+\itemref{Additional pixel sampling}{Adaptive.png}{src/studio/trace.glsl 190--234, src/studio/checks.h 61--115}{The plate compares base sampling and adaptive extras. The independent equal-count check assigns the same number of samples to a scene-independent distribution and measures linear luminance error.}
+\itemref{Progressive average}{Accumulation.png}{src/studio/trace.glsl 217--234, src/studio/demos.h 28--57}{One round versus sixteen rounds at a frozen time. The 64-round reference shares samples. Timing rows separate moving scenes, progressive updates, exposure edits and rebuilds.}
+\itemref{Evidence generation}{scripts/evidence.py}{scripts/measure.py, results/settings/, results/measurements.json}{Run the three commands in the root README in order. The Mipmap and EWA pairs use identical nearest-neighbor enlargements of a 240 by 135 crop at pixel (259,255). All other plates retain the full frame.}
+\bigskip
+\textbf{Scope.} The two renderers cover separate tasks. The CPU renderer supplies surface path tracing. The GPU supplies the adaptive star map and the spatially varying atmosphere. Candidate weights are subject to evaluation. No item is counted twice.
+\end{document}
+

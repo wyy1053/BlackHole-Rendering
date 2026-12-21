@@ -1,0 +1,9 @@
+[project]
+name = "blackhole-phase1"
+version = "0.1.0"
+description = "Schwarzschild environment generation and a standalone Monte Carlo path tracer"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[tool.uv]
+package = false

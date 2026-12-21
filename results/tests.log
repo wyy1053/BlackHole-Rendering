@@ -1,0 +1,133 @@
+
+> render.py validate
+Wrote output/validation.txt
+
+> render.py suite --spp 32
+PASS BVH/brute 2500 rays, hits=2500; alpha changed 44 rays; shadow changes=44; environment PDF=1
+100/360 rows
+200/360 rows
+300/360 rows
+Finished 2.96544 seconds
+100/360 rows
+200/360 rows
+300/360 rows
+Finished 2.94955 seconds
+100/360 rows
+200/360 rows
+300/360 rows
+Finished 3.00685 seconds
+100/360 rows
+200/360 rows
+300/360 rows
+Finished 3.16101 seconds
+100/360 rows
+200/360 rows
+300/360 rows
+Finished 3.07645 seconds
+100/360 rows
+200/360 rows
+300/360 rows
+Finished 3.01207 seconds
+100/360 rows
+200/360 rows
+300/360 rows
+Finished 2.9183 seconds
+100/360 rows
+200/360 rows
+300/360 rows
+Finished 2.89292 seconds
+100/360 rows
+200/360 rows
+300/360 rows
+Finished 2.92335 seconds
+100/360 rows
+200/360 rows
+300/360 rows
+Finished 2.92556 seconds
+100/360 rows
+200/360 rows
+300/360 rows
+Finished 2.96715 seconds
+100/360 rows
+200/360 rows
+300/360 rows
+Finished 2.84475 seconds
+100/360 rows
+200/360 rows
+300/360 rows
+Finished 2.88219 seconds
+100/360 rows
+200/360 rows
+300/360 rows
+Finished 6.2852 seconds
+100/360 rows
+200/360 rows
+300/360 rows
+Finished 3.37548 seconds
+100/360 rows
+200/360 rows
+300/360 rows
+Finished 2.1178 seconds
+100/360 rows
+200/360 rows
+300/360 rows
+Finished 2.37326 seconds
+100/360 rows
+200/360 rows
+300/360 rows
+Finished 0.140088 seconds
+100/360 rows
+200/360 rows
+300/360 rows
+Finished 11.3429 seconds
+
+> render.py materials --spp 32
+100/450 rows
+200/450 rows
+300/450 rows
+400/450 rows
+Finished 4.06882 seconds
+100/450 rows
+200/450 rows
+300/450 rows
+400/450 rows
+Finished 4.18362 seconds
+100/450 rows
+200/450 rows
+300/450 rows
+400/450 rows
+Finished 4.29834 seconds
+100/450 rows
+200/450 rows
+300/450 rows
+400/450 rows
+Finished 4.4461 seconds
+
+> scripts/studio.py --test
+GPU compute: NVIDIA GeForce RTX 5070 Laptop GPU/PCIe/SSE2 / 4.3.0 NVIDIA 616.56
+PASS 18 comparison pairs and bulk controls
+Critical annulus HDR L1 error ratio 0.301848
+Equal samples 545140 adaptive/uniform HDR L1 ring 0.327425 full 0.634701
+0 ray 10.5133 optics 0.231712
+1 ray 10.7365 optics 0.184576
+2 ray 13.1757 optics 0.175584
+3 ray 9.82266 optics 0.1808
+4 ray 10.5918 optics 0.183456
+5 ray 10.332 optics 0.187392
+6 ray 16.9714 optics 0.235968
+7 ray 5.90061 optics 0.032576
+baseline 10.9467 + 0.21168 ms
+isotropic 8.50784 + 0.18656 ms
+no_bundle 10.8279 + 0.18432 ms
+no_boost 7.3311 + 0.179328 ms
+no_doppler 10.3333 + 0.184608 ms
+no_gravity 9.27936 + 0.178272 ms
+nebula 10.9335 + 0.180608 ms
+diffraction 6.93165 + 0.302656 ms
+bloom 0 + 0.181152 ms
+wide4k 122.484 + 7.35946 ms
+1280x720 moving GPU mean 16.2613 ms
+PASS keyboard playback, Tab and A/B sync
+PASS Demo 1-6 and reset
+PASS startup scene
+PASS 4K, presets, optics, A/B and shader switch comparisons

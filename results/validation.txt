@@ -1,0 +1,13 @@
+SAH 100000 queries seconds=0.0212448 checksum=990904
+Median 100000 queries seconds=0.080319 checksum=990904
+MIS N=300000 mean=0.0670907 variance=0.00430123 stderr=0.000119739
+BSDF-only N=300000 mean=0.0673764 variance=0.0453379 stderr=0.00038875
+PASS mean consistency within 5 standard errors; MIS variance reduced
+wood integral=0.143196 sampled=0.143119 pdfMass=0.990745 validRate=0.990084
+both-glaze integral=0.229534 sampled=0.229514 pdfMass=0.996697 validRate=0.996524
+principled-bare integral=0.224266 sampled=0.224159 pdfMass=0.99598 validRate=0.996076
+layered-legacy integral=0.234006 sampled=0.234017 pdfMass=0.996416 validRate=0.996252
+porcelain integral=0.762188 sampled=0.762124 pdfMass=0.967106 validRate=0.967152
+brushed-metal integral=0.69418 sampled=0.693878 pdfMass=0.980655 validRate=0.980372
+cloth integral=0.104918 sampled=0.104792 pdfMass=0.878106 validRate=0.877356
+PASS 7 material probes, reciprocity, directional energy, PDF mass, RGB means, attenuation

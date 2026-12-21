@@ -1,0 +1,14 @@
+build/
+output/
+.venv/
+__pycache__/
+*.pyc
+*.exe
+*.aux
+*.log
+!results/tests.log
+*.out
+*.synctex.gz
+*.fls
+*.fdb_latexmk
+report/

@@ -1,0 +1,52 @@
+#version 430
+layout(local_size_x=8,local_size_y=8) in;
+layout(std430,binding=0) readonly buffer Scene {vec4 hdr[];};
+layout(std430,binding=3) buffer Scratch {vec4 temp[];};
+layout(std430,binding=4) buffer Halo {vec4 halo[];};
+layout(std430,binding=5) buffer Display {vec4 displayPixels[];};
+layout(std430,binding=6) readonly buffer Pupil {vec4 psf[];};
+uniform int width,height,rowOffset,stage,tone;
+uniform float ev,bloom,spread,diffraction,scatter,saturation,vignette,warmth;
+int at(ivec2 p){return clamp(p.y,0,height-1)*width+clamp(p.x,0,width-1);}
+// AgX base contrast polynomial, Rec.709 inset/outset and linear display output.
+vec3 agx(vec3 x){
+ mat3 inset=mat3(.842479,.042328,.042375,.078434,.878469,.078434,.079087,.079203,.879191);
+ vec3 v=clamp((log2(max(inset*x,vec3(1.e-8)))+12.47393)/16.5,0.,1.);
+ vec3 v2=v*v,v4=v2*v2;
+ vec3 y=15.5*v4*v2-40.14*v4*v+31.96*v4-6.868*v2*v+.4298*v2+.1191*v-.00232;
+ return pow(max(inverse(inset)*y,vec3(0)),vec3(2.2));
+}
+void main(){
+ ivec2 p=ivec2(gl_GlobalInvocationID.xy)+ivec2(0,rowOffset);
+ if(p.x>=width||p.y>=height)return;
+ int k=at(p);
+ if(stage<2){
+  vec3 s=vec3(0);float w=0.;
+  for(int i=-16;i<=16;i++){
+   float t=float(i)/16.;
+   float a=.55*exp(-90.*t*t)+.26*exp(-14.*t*t)+.065*exp(-2.*t*t);
+   int d=int(round(t*float(height)*.068));
+   int j=at(p+(stage==0?ivec2(d,0):ivec2(0,d)));
+   s+=a*(stage==0?hdr[j].rgb:temp[j].rgb);w+=a;
+  }
+  if(stage==0)temp[k]=vec4(s/w,1);else halo[k]=vec4(s/w,1);
+  return;
+ }
+ vec3 c=hdr[k].rgb;
+ if(diffraction>0.){
+  vec3 sum=vec3(0);
+  for(int i=0;i<64;i++){
+   vec2 q=psf[i].xy*spread*float(height)/800.;
+   sum+=hdr[at(p+ivec2(round(q)))].rgb;
+  }
+  c=mix(c,sum/64.,diffraction);
+ }
+ if(scatter+bloom>0.)c=mix(c,halo[k].rgb,scatter)+bloom*max(halo[k].rgb-.25,vec3(0));
+ vec2 uv=2.*(vec2(p)+.5)/vec2(width,height)-1.;
+ c*=exp2(ev)*vec3(exp2(warmth),1.,exp2(-warmth))*max(.0,1.-vignette*dot(uv*uv,vec2(.95,.55)));
+ if(tone==0)c=c*(2.51*c+.03)/(c*(2.43*c+.59)+.14);
+ if(tone==1)c=agx(c);
+ if(tone==2)c=c/(1.+c);
+ c=clamp(mix(vec3(dot(c,vec3(.2126,.7152,.0722))),c,saturation),0.,1.);
+ displayPixels[k]=vec4(mix(12.92*c,1.055*pow(c,vec3(1./2.4))-.055,step(vec3(.0031308),c)),1);
+}

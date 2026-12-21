@@ -1,0 +1,27 @@
+{
+  "hero": {
+    "sha256_png": "d54d8d0fa180afa3ef13509673c89c0549dcb02498539fd190011272f9b68218",
+    "linear_max": 6.439901351928711
+  },
+  "legacy_vs_principled": 6.885882407407407,
+  "legacy_vs_layered": 9.901117592592593,
+  "principled_vs_both": 10.168040740740741,
+  "layered_vs_both": 6.488418518518518,
+  "mean_absolute_display_code_change_0_255": {
+    "alpha_off": 5.725448495370371,
+    "motion_on": 0.8187760416666666,
+    "dof_on": 5.561251446759259,
+    "maps_off": 1.3802314814814816,
+    "normal_off": 1.1061588541666667,
+    "roughness_off": 1.1983506944444444,
+    "point_off": 12.092278645833334,
+    "area_off": 21.28138165509259,
+    "opaque": 7.567212094907408,
+    "color_off": 5.947096354166667,
+    "aa_1spp": 20.385653935185186
+  },
+  "display_mae_vs_reference": {
+    "aa_1spp": 20.815772569444444,
+    "alpha_on": 5.835
+  }
+}
