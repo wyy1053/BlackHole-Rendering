@@ -2,7 +2,7 @@
 
 Advanced Computer Graphics 2026, Topic 1. Two independent renderers share an evaluation package.
 
-[English code and evidence guide](evidence/CodeGuide.pdf) · [OFF / ON plates](evidence/) · [Tests](results/tests.log) · [CPU validation](results/validation.txt) · [GPU timings](results/timings.csv)
+[Final report](report/Final_Report.pdf) · [English code and evidence guide](evidence/CodeGuide.pdf) · [OFF / ON plates](evidence/) · [Tests](results/tests.log) · [CPU validation](results/validation.txt) · [GPU timings](results/timings.csv)
 
 ![Interactive camera](results/BlackHole.png)
 
@@ -38,4 +38,4 @@ The optional features in the guide are candidates for evaluation. The inhomogene
 - `still_life/` contains the CPU renderer, geometry, materials, validation and optional guided postprocessing.
 - [ImGui](third_party/imgui/LICENSE.txt) supplies the user interface under MIT. See the [panorama credit](assets/sky/README.md) and [CIE spectral data license](assets/spectra/README.md). CIE 1931 observer data, DOI 10.25039/CIE.DS.xvudnb9b, CC BY-SA 4.0.
 - This individual course project used AI assistance in development, testing and documentation. Third-party materials retain their own licenses. No blanket license is granted for the coursework.
-- Rebuild the English guide with `pdflatex CodeGuide.tex` twice from evidence. The individual written report is distributed separately from the code.
+- Rebuild the English guide with `pdflatex CodeGuide.tex` twice from evidence.
